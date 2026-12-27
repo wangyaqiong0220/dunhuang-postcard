@@ -111,11 +111,18 @@ def build_back_image(recipient, place, message, label, font_name, text_color):
     draw.text((82, 82), f'寄给{recipient}', font=title_font, fill=ink)
     draw.text((width - 480, 105), f'{label} · 主推{place}', font=meta_font, fill=red)
 
-    lines = wrap_text(draw, message, body_font, 940)
-    y = 230
-    for line in lines[:8]:
-        draw.text((92, y), line, font=body_font, fill=text_color)
-        y += 62
+    lines = wrap_text(draw, message, body_font, 940)[:8]
+    line_height = 62
+    message_area_top = 205
+    message_area_height = 425
+    message_height = len(lines) * line_height
+    y = message_area_top + max(0, (message_area_height - message_height) // 2)
+    for line in lines:
+        line_box = draw.textbbox((0, 0), line, font=body_font)
+        line_width = line_box[2] - line_box[0]
+        x = (width - line_width) // 2
+        draw.text((x, y), line, font=body_font, fill=text_color)
+        y += line_height
 
     stamp_x, stamp_y = width - 190, height - 205
     draw.rectangle((stamp_x, stamp_y, stamp_x + 92, stamp_y + 92), fill=red)
