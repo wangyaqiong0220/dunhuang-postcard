@@ -2,8 +2,9 @@ from base64 import b64encode
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+from math import cos, sin, tau
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 import requests
 import streamlit as st
 
@@ -46,6 +47,17 @@ TEXT_COLORS = {
 
 USE_RECOMMENDATION = '采用推荐站点'
 SOURCE = 'https://www.gswbj.gov.cn/a/2026/05/28/28401.html'
+
+PLACE_ARTWORK = {
+    '敦煌书局': ('cover-shuju.png', '#37635c', '#f7e6c3'),
+    '敦煌印局': ('cover-yinju.png', '#984737', '#f5e0bd'),
+    '敦煌食局': ('cover-shiju.png', '#8c542c', '#f7e3b8'),
+}
+
+
+def postcard_cover(place):
+    themed_cover = Path(__file__).with_name(PLACE_ARTWORK[place][0])
+    return themed_cover if themed_cover.is_file() else themed_cover.with_name('cover.png')
 
 
 def find_font(font_name, size):
@@ -124,29 +136,80 @@ def wrap_text(draw, text, font, max_width):
     return lines
 
 
-def build_back_image(recipient, place, message, label, font_name, text_color, font_size=36):
-    width, height = 1200, 800
-    image = Image.new('RGB', (width, height), '#edcd94')
-    draw = ImageDraw.Draw(image)
-    ink, red, gold, cream = '#234742', '#a94b36', '#d79b58', '#f7dea6'
+def draw_rosette(draw, x, y, radius, color):
+    for index in range(8):
+        angle = tau * index / 8
+        cx = x + cos(angle) * radius * 0.58
+        cy = y + sin(angle) * radius * 0.58
+        r = radius * 0.35
+        draw.ellipse((cx-r, cy-r, cx+r, cy+r), outline=color, width=2)
+    r = radius * 0.2
+    draw.ellipse((x-r, y-r, x+r, y+r), outline=color, width=2)
 
-    draw.rectangle((24, 24, width - 24, height - 24), outline=ink, width=8)
-    draw.rectangle((42, 42, width - 42, height - 42), outline='#557162', width=2)
-    draw.rectangle((56, 56, width - 56, height - 56), outline='#997f56', width=2)
-    draw.line((72, 170, width - 72, 170), fill=gold, width=3)
-    draw.line((72, height - 112, width - 72, height - 112), fill=gold, width=3)
+
+def draw_back_decoration(image, draw, place, cover_bytes):
+    _, accent, paper = PLACE_ARTWORK[place]
+    ink, gold, faint = '#234742', '#b48951', '#d9b783'
+    draw.rectangle((25, 25, 1174, 774), outline=ink, width=5)
+    draw.rectangle((38, 38, 1161, 761), outline=gold, width=2)
+    draw.rectangle((55, 55, 1144, 744), outline=faint, width=1)
+    for y, direction in ((49, 1), (750, -1)):
+        for x in range(92, 1120, 32):
+            draw.polygon(((x-7,y),(x,y-4),(x+7,y),(x,y+4)), fill=faint)
+        for x, flip in ((58, 1), (1141, -1)):
+            draw.line(((x,y+direction*38),(x,y),(x+flip*37,y)), fill=accent, width=5)
+
+    draw.line((82, 168, 1118, 168), fill=faint, width=2)
+    draw.line((82, 572, 1118, 572), fill=faint, width=2)
+    draw_rosette(draw, 600, 572, 20, accent)
+
+    # Keep the illustrated details below the writing area.
+    for x, y, radius in ((133, 654, 31), (200, 679, 23), (245, 643, 15)):
+        draw_rosette(draw, x, y, radius, faint)
+    for x, y in ((284, 649), (323, 671), (846, 672)):
+        for offset, radius in ((0, 18), (24, 23), (54, 15)):
+            draw.arc((x+offset,y-radius,x+offset+2*radius,y+radius), 180, 350, fill=faint, width=2)
+        draw.line((x, y, x+82, y), fill=faint, width=2)
+
+    stamp_x, stamp_y = 979, 596
+    draw.rectangle((stamp_x, stamp_y, stamp_x+126, stamp_y+118), fill=paper, outline=accent, width=2)
+    for x in range(stamp_x+5, stamp_x+126, 10):
+        for y in (stamp_y, stamp_y+118):
+            draw.ellipse((x-2,y-2,x+2,y+2), fill=accent)
+    for y in range(stamp_y+5, stamp_y+118, 10):
+        for x in (stamp_x, stamp_x+126):
+            draw.ellipse((x-2,y-2,x+2,y+2), fill=accent)
+
+    if cover_bytes:
+        with Image.open(BytesIO(cover_bytes)) as cover:
+            crop = cover.crop((620,182,1028,590)) if cover.size == (1200, 800) else cover
+            thumbnail = ImageOps.fit(crop.convert('RGB'), (92, 92), Image.Resampling.LANCZOS)
+        mask = Image.new('L', thumbnail.size)
+        ImageDraw.Draw(mask).ellipse((0,0,91,91), fill=255)
+        image.paste(thumbnail, (stamp_x+17,stamp_y+13), mask)
+    else:
+        draw_rosette(draw, stamp_x+63, stamp_y+59, 43, accent)
+
+
+def build_back_image(recipient, place, message, label, font_name, text_color, font_size=36, cover_bytes=None):
+    width, height = 1200, 800
+    _, accent, paper = PLACE_ARTWORK[place]
+    image = Image.new('RGB', (width, height), paper)
+    draw = ImageDraw.Draw(image)
+    ink = '#234742'
+    draw_back_decoration(image, draw, place, cover_bytes)
 
     title_font = find_font(font_name, 58)
     meta_font = find_font(font_name, 25)
     body_font = find_font(font_name, font_size)
     small_font = find_font(font_name, 22)
     draw.text((82, 82), f'寄给{recipient}', font=title_font, fill=ink)
-    draw.text((width - 480, 105), f'{label} · 主推{place}', font=meta_font, fill=red)
+    draw.text((1118, 114), f'{label} · 主推{place}', font=meta_font, fill=accent, anchor='rm')
 
     lines = wrap_text(draw, message, body_font, 940)
     line_height = max(34, int(font_size * 1.55))
-    message_area_top = 205
-    message_area_height = 410
+    message_area_top = 204
+    message_area_height = 352
     while len(lines) * line_height > message_area_height and font_size > 18:
         font_size -= 2
         body_font = find_font(font_name, font_size)
@@ -160,11 +223,7 @@ def build_back_image(recipient, place, message, label, font_name, text_color, fo
         )
         y += line_height
 
-    stamp_x, stamp_y = width - 190, height - 205
-    draw.rectangle((stamp_x, stamp_y, stamp_x + 92, stamp_y + 92), fill=red)
-    draw.rectangle((stamp_x + 7, stamp_y + 7, stamp_x + 85, stamp_y + 85), outline=cream, width=2)
-    draw.text((stamp_x + 16, stamp_y + 25), '敦煌', font=small_font, fill=cream)
-    draw.text((82, height - 88), '三兔寄敦煌 · 敦煌文旅明信片', font=small_font, fill=ink)
+    draw.text((600, height - 81), '三兔寄敦煌 · 敦煌文旅明信片', font=small_font, fill=ink, anchor='mm')
     return image
 
 
@@ -181,8 +240,8 @@ def build_printable_html(cover_bytes, back_bytes):
     * {{ box-sizing: border-box; }}
     body {{ margin: 0; background: #eee; color: #234742; font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }}
     .page {{ width: 148mm; height: 105mm; margin: 12mm auto; background: #f7dea6; overflow: hidden; page-break-after: always; }}
-    .front img {{ width: 100%; height: 100%; object-fit: cover; }}
-    .back img {{ width: 100%; height: 100%; object-fit: cover; }}
+    .page:last-child {{ page-break-after: auto; }}
+    .page img {{ display: block; width: 100%; height: 100%; object-fit: contain; }}
     @media print {{ body {{ background: white; }} .page {{ margin: 0; }} }}
   </style>
 </head>
@@ -193,8 +252,7 @@ def build_printable_html(cover_bytes, back_bytes):
 </html>'''.encode('utf-8')
 
 
-def build_postcard_zip(cover_path, back_bytes, message, html_bytes):
-    cover_bytes = cover_path.read_bytes()
+def build_postcard_zip(cover_bytes, back_bytes, message, html_bytes):
     text_bytes = message.encode('utf-8')
     package = BytesIO()
     with ZipFile(package, 'w', ZIP_DEFLATED) as archive:
@@ -298,13 +356,14 @@ if 'card' in st.session_state:
     card_font_size = st.session_state.get('card_font_size', 36)
     st.session_state.setdefault('card_saved_message', message)
     st.session_state.setdefault('card_draft_message', st.session_state['card_saved_message'])
+    cover = postcard_cover(card_place)
+    cover_bytes = cover.read_bytes() if cover.is_file() else None
     front, back = st.columns(2)
 
     with front:
         st.subheader('明信片正面')
-        cover = Path(__file__).with_name('cover.png')
-        if cover.is_file():
-            st.image(str(cover))
+        if cover_bytes:
+            st.image(cover_bytes)
         else:
             st.info('三兔共耳封面待上传')
 
@@ -336,8 +395,12 @@ if 'card' in st.session_state:
             FONT_OPTIONS[card_font],
             card_color,
             card_font_size,
+            cover_bytes,
         )
-        st.image(back_image, caption='明信片反面')
+        back_image_bytes = BytesIO()
+        back_image.save(back_image_bytes, format='PNG')
+        back_bytes = back_image_bytes.getvalue()
+        st.image(back_bytes, caption='明信片反面')
 
         for name, description in PLACES.items():
             st.write(f'**{name}**　{description}')
@@ -350,13 +413,10 @@ if 'card' in st.session_state:
         mime='text/plain',
     )
 
-    if cover.is_file():
-        back_image_bytes = BytesIO()
-        back_image.save(back_image_bytes, format='PNG')
-        back_bytes = back_image_bytes.getvalue()
-        html_bytes = build_printable_html(cover.read_bytes(), back_bytes)
+    if cover_bytes:
+        html_bytes = build_printable_html(cover_bytes, back_bytes)
         postcard_zip = build_postcard_zip(
-            cover,
+            cover_bytes,
             back_bytes,
             st.session_state['card_saved_message'],
             html_bytes,
