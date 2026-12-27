@@ -1,4 +1,8 @@
+from base64 import b64encode
+from html import escape
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import requests
 import streamlit as st
@@ -29,6 +33,58 @@ TONES = {
 
 USE_RECOMMENDATION = '采用推荐站点'
 SOURCE = 'https://www.gswbj.gov.cn/a/2026/05/28/28401.html'
+
+
+def build_printable_html(cover_bytes, recipient, place, message, label):
+    cover_data = b64encode(cover_bytes).decode('ascii')
+    recipient = escape(recipient)
+    place = escape(place)
+    message = escape(message)
+    label = escape(label)
+    return f'''<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>三兔寄敦煌 · 正反面明信片</title>
+  <style>
+    @page {{ size: A6 landscape; margin: 0; }}
+    * {{ box-sizing: border-box; }}
+    body {{ margin: 0; background: #eee; color: #234742; font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }}
+    .page {{ width: 148mm; height: 105mm; margin: 12mm auto; background: #f7dea6; overflow: hidden; page-break-after: always; }}
+    .front img {{ width: 100%; height: 100%; object-fit: cover; }}
+    .back {{ padding: 13mm; border: 3px solid #234742; position: relative; }}
+    .back::after {{ content: "敦煌"; position: absolute; right: 12mm; bottom: 10mm; padding: 4mm 3mm; color: #f7dea6; background: #a94b36; border: 1px solid #f7dea6; font-family: serif; }}
+    h1 {{ margin: 0 0 5mm; font-family: serif; font-size: 25pt; }}
+    .meta {{ color: #a94b36; font-size: 11pt; margin-bottom: 8mm; }}
+    .message {{ width: 72%; min-height: 40mm; font-family: serif; font-size: 16pt; line-height: 1.7; white-space: pre-wrap; }}
+    .rule {{ border-top: 1px solid #a8784a; margin: 5mm 0; width: 72%; }}
+    .source {{ color: #557162; font-size: 9pt; }}
+    @media print {{ body {{ background: white; }} .page {{ margin: 0; }} }}
+  </style>
+</head>
+<body>
+  <section class="page front"><img src="data:image/png;base64,{cover_data}" alt="三兔寄敦煌封面"></section>
+  <section class="page back">
+    <h1>寄给{recipient}</h1>
+    <div class="meta">{label} · 主推{place}</div>
+    <div class="message">{message}</div>
+    <div class="rule"></div>
+    <div class="source">三兔寄敦煌 · 敦煌文旅明信片</div>
+  </section>
+</body>
+</html>'''.encode('utf-8')
+
+
+def build_postcard_zip(cover_path, recipient, place, message, label):
+    cover_bytes = cover_path.read_bytes()
+    html_bytes = build_printable_html(cover_bytes, recipient, place, message, label)
+    text_bytes = message.encode('utf-8')
+    package = BytesIO()
+    with ZipFile(package, 'w', ZIP_DEFLATED) as archive:
+        archive.writestr('正面-cover.png', cover_bytes)
+        archive.writestr('反面-寄语.txt', text_bytes)
+        archive.writestr('正反面-可打印.html', html_bytes)
+    return package.getvalue()
 
 
 def sample_message(recipient, place, tone):
@@ -155,3 +211,19 @@ if 'card' in st.session_state:
         '敦煌明信片寄语.txt',
         mime='text/plain',
     )
+
+    if cover.is_file():
+        postcard_zip = build_postcard_zip(
+            cover,
+            card_recipient,
+            card_place,
+            st.session_state['card_saved_message'],
+            label,
+        )
+        st.download_button(
+            '下载正反面套件',
+            postcard_zip,
+            '敦煌明信片-正反面.zip',
+            mime='application/zip',
+            help='一次下载封面、反面寄语和可打印的正反面 HTML。',
+        )
